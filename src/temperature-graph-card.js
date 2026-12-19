@@ -6,7 +6,7 @@ import { CanvasRenderer } from "echarts/renderers";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
-const CARD_VERSION = "0.1.1";
+const CARD_VERSION = "0.1.2";
 const DOMAIN = "temperature_graph";
 
 const DEFAULT_SERIES = {
@@ -78,6 +78,11 @@ class TemperatureGraphCard extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    // HA (masonry, secciones, cambio de vista) desmonta y vuelve a montar las cards:
+    // al volver hay que redibujar la gráfica y, si toca, refrescar los datos.
+    this.requestUpdate();
+    if (this._data && this._isCurrentPeriod()) this._fetch(true);
+    clearInterval(this._timer);
     const seconds = Number(this._config?.refresh_interval) || 0;
     if (seconds > 0) {
       this._timer = setInterval(() => {
@@ -346,7 +351,12 @@ class TemperatureGraphCard extends LitElement {
     }
     if (!this._chart) {
       this._chart = echarts.init(el);
-      this._resizeObserver = new ResizeObserver(() => this._chart?.resize());
+      this._resizeObserver?.disconnect();
+      this._resizeObserver = new ResizeObserver(() => {
+        if (!this._chart) return;
+        // Si se inicializó sin tamaño (card oculta o aún sin maquetar) se repinta al tenerlo.
+        this._chart.resize();
+      });
       this._resizeObserver.observe(el);
     }
     this._chart.setOption(this._chartOption(), { notMerge: true });
@@ -358,7 +368,7 @@ class TemperatureGraphCard extends LitElement {
     if (!this.hass || !this._config) return;
     if (this._config.view !== "day") this._fetchYears();
     this._fetch();
-    if (changed.has("_data") || changed.has("_config")) this._drawChart();
+    if (changed.has("_data") || changed.has("_config") || !this._chart) this._drawChart();
   }
 
   render() {

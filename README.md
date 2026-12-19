@@ -64,7 +64,7 @@ ALTER TABLE daily_aggregates ADD UNIQUE KEY uq_sensor_date (sensor_id, date);
      ```yaml
      lovelace:
        resources:
-         - url: /temperature_graph/temperature-graph-card.js?v=0.1.1
+         - url: /temperature_graph/temperature-graph-card.js?v=0.1.2
            type: module
      ```
    - Si ves `Custom element doesn't exist: temperature-graph-card`, comprueba en
