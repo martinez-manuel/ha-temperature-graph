@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "MariaDB / MySQL connection",
+        "description": "Database holding the sensors, temperature_readings and daily_aggregates tables. A read-only (SELECT) user is enough.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "username": "Username",
+          "password": "Password",
+          "database": "Database"
+        }
+      },
+      "reconfigure": {
+        "title": "MariaDB / MySQL connection",
+        "description": "Database holding the sensors, temperature_readings and daily_aggregates tables. A read-only (SELECT) user is enough.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "username": "Username",
+          "password": "Password",
+          "database": "Database"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the database or the expected tables are missing."
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured.",
+      "reconfigure_successful": "Reconfiguration successful."
+    }
+  }
+}

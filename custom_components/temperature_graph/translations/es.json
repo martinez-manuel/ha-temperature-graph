@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Conexión a MariaDB / MySQL",
+        "description": "Base de datos con las tablas sensors, temperature_readings y daily_aggregates. Basta un usuario de solo lectura (SELECT).",
+        "data": {
+          "host": "Servidor",
+          "port": "Puerto",
+          "username": "Usuario",
+          "password": "Contraseña",
+          "database": "Base de datos"
+        }
+      },
+      "reconfigure": {
+        "title": "Conexión a MariaDB / MySQL",
+        "description": "Base de datos con las tablas sensors, temperature_readings y daily_aggregates. Basta un usuario de solo lectura (SELECT).",
+        "data": {
+          "host": "Servidor",
+          "port": "Puerto",
+          "username": "Usuario",
+          "password": "Contraseña",
+          "database": "Base de datos"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No se puede conectar a la base de datos o faltan las tablas esperadas."
+    },
+    "abort": {
+      "single_instance_allowed": "Ya está configurada.",
+      "reconfigure_successful": "Reconfiguración correcta."
+    }
+  }
+}
