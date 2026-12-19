@@ -1,7 +1,7 @@
 """Constantes de la integración Temperature Graph."""
 
 DOMAIN = "temperature_graph"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 CONF_DATABASE = "database"
 

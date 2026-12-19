@@ -51,13 +51,24 @@ ALTER TABLE daily_aggregates ADD UNIQUE KEY uq_sensor_date (sensor_id, date);
    CREATE USER '<usuario>'@'%' IDENTIFIED BY '<contraseña>';
    GRANT SELECT ON <base_de_datos>.* TO '<usuario>'@'%';
    ```
-2. **HACS** → menú ⋮ → *Repositorios personalizados* → URL de este repositorio, tipo
-   **Integración**. Instala *Temperature Graph* y reinicia Home Assistant.
+2. **HACS** (en versiones recientes aparece como *Marketplace* dentro de *Configuración*)
+   → menú ⋮ → *Repositorios personalizados* → URL de este repositorio, tipo **Integración**.
+   Instala *Temperature Graph* y reinicia Home Assistant.
 3. **Ajustes → Dispositivos y servicios → Añadir integración → Temperature Graph** e introduce
    servidor, puerto, usuario, contraseña y base de datos. Se valida la conexión y que existan las tablas.
    Para cambiar los datos más tarde: menú ⋮ de la integración → *Reconfigurar*.
-4. La tarjeta se carga sola (no hay que añadir ningún recurso en Lovelace). Si no aparece,
-   recarga el navegador con caché vacía.
+4. Al arrancar, la integración registra sola el recurso de Lovelace
+   `/temperature_graph/temperature-graph-card.js?v=<versión>` (tipo módulo) y lo actualiza en cada versión.
+   Recarga el navegador con caché vacía (Ctrl+Shift+R) para que aparezca.
+   - Si tus paneles están en **modo YAML**, añade tú el recurso:
+     ```yaml
+     lovelace:
+       resources:
+         - url: /temperature_graph/temperature-graph-card.js?v=0.1.1
+           type: module
+     ```
+   - Si ves `Custom element doesn't exist: temperature-graph-card`, comprueba en
+     *Ajustes → Paneles → ⋮ → Recursos* que existe el recurso anterior y que la URL abre el JS en el navegador.
 
 ## Configuración de la tarjeta
 
