@@ -6,22 +6,45 @@ import { CanvasRenderer } from "echarts/renderers";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
-const CARD_VERSION = "0.1.2";
+const CARD_VERSION = "0.2.0";
 const DOMAIN = "temperature_graph";
 
-const DEFAULT_SERIES = {
-  day: [{ key: "temperature", name: "Temperatura", color: "#03a9f4" }],
-  aggregate: [
-    { key: "max", name: "Temp máxima", color: "orange" },
-    { key: "min", name: "Temp mínima", color: "#2196f3" },
-    { key: "avg", name: "Promedio", color: "green" },
-  ],
-};
-
-const DEFAULT_TITLES = {
-  day: "Temperatura del día",
-  month: "Temperaturas mensuales",
-  year: "Temperaturas anuales",
+// Valores por defecto de cada magnitud: series, títulos y eje Y.
+const METRICS = {
+  temperature: {
+    unit: "°C",
+    decimals: 2,
+    series: {
+      day: [{ key: "temperature", name: "Temperatura", color: "#03a9f4" }],
+      aggregate: [
+        { key: "max", name: "Temp máxima", color: "orange" },
+        { key: "min", name: "Temp mínima", color: "#2196f3" },
+        { key: "avg", name: "Promedio", color: "green" },
+      ],
+    },
+    titles: {
+      day: "Temperatura del día",
+      month: "Temperaturas mensuales",
+      year: "Temperaturas anuales",
+    },
+  },
+  humidity: {
+    unit: "%",
+    decimals: 1,
+    series: {
+      day: [{ key: "humidity", name: "Humedad", color: "#26a69a" }],
+      aggregate: [
+        { key: "max", name: "Hum máxima", color: "#5c6bc0" },
+        { key: "min", name: "Hum mínima", color: "#80deea" },
+        { key: "avg", name: "Hum media", color: "#26a69a" },
+      ],
+    },
+    titles: {
+      day: "Humedad del día",
+      month: "Humedad mensual",
+      year: "Humedad anual",
+    },
+  },
 };
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -49,19 +72,36 @@ class TemperatureGraphCard extends LitElement {
       throw new Error("temperature-graph-card: 'view' debe ser day, month o year");
     }
     const view = config.view;
+    const metric = config.metric ?? "temperature";
+    if (!METRICS[metric]) {
+      throw new Error(`temperature-graph-card: 'metric' debe ser ${Object.keys(METRICS).join(" o ")}`);
+    }
+    const sensorId = config.sensor_id ?? 1;
+    const defaults = METRICS[metric];
+    const series = (config.series ?? defaults.series[view === "day" ? "day" : "aggregate"]).map((s) => {
+      const m = s.metric ?? metric;
+      if (!METRICS[m]) throw new Error(`temperature-graph-card: magnitud desconocida en series: ${m}`);
+      return { ...s, metric: m, sensor_id: s.sensor_id ?? sensorId };
+    });
     this._config = {
-      sensor_id: 1,
-      unit: "°C",
-      decimals: 2,
       height: 300,
       smooth: false,
       show_legend: true,
       show_symbols: true,
       refresh_interval: 600,
       ...config,
-      title: config.title ?? DEFAULT_TITLES[view],
-      series: config.series ?? (view === "day" ? DEFAULT_SERIES.day : DEFAULT_SERIES.aggregate),
+      metric,
+      sensor_id: sensorId,
+      title: config.title ?? defaults.titles[view],
+      series,
     };
+    // Una petición por cada (magnitud, sensor) distinto de las series
+    this._sources = [...new Map(series.map((s) => [this._sourceKey(s), s])).values()].map((s) => ({
+      key: this._sourceKey(s),
+      metric: s.metric,
+      sensor_id: s.sensor_id,
+    }));
+    this._years = undefined;
     const now = new Date();
     if (!this._day) {
       this._day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -102,6 +142,27 @@ class TemperatureGraphCard extends LitElement {
 
   // ---------- datos ----------
 
+  _sourceKey(s) {
+    return `${s.metric}:${s.sensor_id}`;
+  }
+
+  // Eje Y de una magnitud: valores por defecto, opciones de primer nivel (para
+  // la magnitud principal, compatibles con versiones anteriores) y y_axes.<magnitud>
+  _axisConfig(metric) {
+    const c = this._config;
+    const base = { unit: METRICS[metric].unit, decimals: METRICS[metric].decimals };
+    const top =
+      metric === c.metric
+        ? { unit: c.unit, decimals: c.decimals, min: c.y_axis?.min, max: c.y_axis?.max, name: c.y_axis_name }
+        : {};
+    const extra = c.y_axes?.[metric] ?? {};
+    const out = { ...base };
+    for (const src of [top, extra]) {
+      for (const [k, val] of Object.entries(src)) if (val !== undefined) out[k] = val;
+    }
+    return out;
+  }
+
   get _lang() {
     return this.hass?.locale?.language || this.hass?.language || "es";
   }
@@ -125,12 +186,16 @@ class TemperatureGraphCard extends LitElement {
     if (this._years || this._yearsLoading) return;
     this._yearsLoading = true;
     try {
-      this._years = await this.hass.callWS({
-        type: `${DOMAIN}/years`,
-        sensor_id: this._config.sensor_id,
-      });
-    } catch (err) {
-      this._years = [new Date().getFullYear()];
+      // Unión de los años de todas las fuentes
+      const lists = await Promise.all(
+        this._sources.map((src) =>
+          this.hass
+            .callWS({ type: `${DOMAIN}/years`, sensor_id: src.sensor_id, metric: src.metric })
+            .catch(() => [])
+        )
+      );
+      const years = [...new Set(lists.flat())].sort((a, b) => a - b);
+      this._years = years.length ? years : [new Date().getFullYear()];
     } finally {
       this._yearsLoading = false;
     }
@@ -141,15 +206,18 @@ class TemperatureGraphCard extends LitElement {
     const key = this._periodKey();
     if (!force && key === this._loadedKey) return;
     this._loadedKey = key;
-    const request = { type: `${DOMAIN}/${this._config.view}`, sensor_id: this._config.sensor_id };
-    if (this._config.view === "day") request.date = isoDate(this._day);
-    else request.year = this._year;
-    if (this._config.view === "month") request.month = this._month;
+    const base = { type: `${DOMAIN}/${this._config.view}` };
+    if (this._config.view === "day") base.date = isoDate(this._day);
+    else base.year = this._year;
+    if (this._config.view === "month") base.month = this._month;
 
     const token = (this._requestToken = (this._requestToken ?? 0) + 1);
     this._loading = true;
     try {
-      const data = await this.hass.callWS(request);
+      const results = await Promise.all(
+        this._sources.map((src) => this.hass.callWS({ ...base, sensor_id: src.sensor_id, metric: src.metric }))
+      );
+      const data = Object.fromEntries(this._sources.map((src, i) => [src.key, results[i]]));
       if (token !== this._requestToken) return;
       this._data = data;
       this._error = undefined;
@@ -256,25 +324,38 @@ class TemperatureGraphCard extends LitElement {
   _chartOption() {
     const c = this._config;
     const v = c.view;
-    const points = this._data?.points ?? [];
+    const pointsOf = (s) => this._data?.[this._sourceKey(s)]?.points ?? [];
+    // Puntos de referencia para el eje X de mes/año (todas las fuentes tienen los mismos)
+    const points = this._data?.[this._sources[0].key]?.points ?? [];
     const text = this._cssVar("--primary-text-color", "#212121");
     const secondary = this._cssVar("--secondary-text-color", "#727272");
     const divider = this._cssVar("--divider-color", "rgba(0,0,0,.12)");
-    const fmt = (val) =>
-      val === null || val === undefined || Number.isNaN(val) ? "–" : `${Number(val).toFixed(c.decimals)} ${c.unit}`;
 
-    const series = c.series.map((s) => ({
-      name: s.name ?? s.key,
-      type: "line",
-      smooth: c.smooth,
-      showSymbol: c.show_symbols,
-      showAllSymbol: true,
-      symbolSize: s.symbol_size ?? 6,
-      connectNulls: false,
-      itemStyle: s.color ? { color: s.color } : undefined,
-      lineStyle: { width: s.width ?? 2 },
-      data: v === "day" ? points.map((p) => [p.x, p[s.key]]) : points.map((p) => p[s.key]),
-    }));
+    // Un eje Y por magnitud: la principal a la izquierda, la otra a la derecha
+    const metrics = [...new Set([c.metric, ...c.series.map((s) => s.metric)])].filter((m) =>
+      c.series.some((s) => s.metric === m)
+    );
+    const axes = metrics.map((m) => this._axisConfig(m));
+    const fmtFor = (ax) => (val) =>
+      val === null || val === undefined || Number.isNaN(val) ? "–" : `${Number(val).toFixed(ax.decimals)} ${ax.unit}`;
+    const seriesFmt = c.series.map((s) => fmtFor(axes[metrics.indexOf(s.metric)]));
+
+    const series = c.series.map((s) => {
+      const pts = pointsOf(s);
+      return {
+        name: s.name ?? s.key,
+        type: "line",
+        yAxisIndex: metrics.indexOf(s.metric),
+        smooth: c.smooth,
+        showSymbol: c.show_symbols,
+        showAllSymbol: true,
+        symbolSize: s.symbol_size ?? 6,
+        connectNulls: false,
+        itemStyle: s.color ? { color: s.color } : undefined,
+        lineStyle: { width: s.width ?? 2, type: s.dashed ? "dashed" : "solid" },
+        data: v === "day" ? pts.map((p) => [p.x, p[s.key]]) : pts.map((p) => p[s.key]),
+      };
+    });
 
     let xAxis;
     if (v === "day") {
@@ -301,37 +382,45 @@ class TemperatureGraphCard extends LitElement {
     xAxis.axisLine = { lineStyle: { color: divider } };
     xAxis.splitLine = { show: v === "day", lineStyle: { color: divider } };
 
-    const yAxis = {
+    const yAxis = axes.map((ax, i) => ({
       type: "value",
+      position: i === 0 ? "left" : "right",
       scale: true,
-      min: c.y_axis?.min,
-      max: c.y_axis?.max,
-      name: c.y_axis_name,
+      min: ax.min,
+      max: ax.max,
+      name: ax.name,
       nameTextStyle: { color: secondary },
-      axisLabel: { color: secondary, formatter: (val) => `${val} ${c.unit}` },
-      splitLine: { lineStyle: { color: divider } },
-    };
+      axisLabel: { color: secondary, formatter: (val) => `${val} ${ax.unit}` },
+      // Solo el eje principal dibuja la rejilla, para no cruzar dos
+      splitLine: { show: i === 0, lineStyle: { color: divider } },
+    }));
+    const hasAxisName = axes.some((ax) => ax.name);
 
-    const dayLabels = v === "day" ? points.map((p) => p.label) : null;
+    const hourLabel = (x) => {
+      const total = Math.round(x * 60);
+      return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+    };
     return {
       animation: false,
       grid: {
         left: 8,
-        right: 16,
-        top: (c.show_legend ? 36 : 12) + (c.y_axis_name ? 18 : 0), bottom: c.x_axis_name ? 36 : 8, containLabel: true },
+        right: axes.length > 1 ? 8 : 16,
+        top: (c.show_legend ? 36 : 12) + (hasAxisName ? 18 : 0), bottom: c.x_axis_name ? 36 : 8, containLabel: true },
       legend: c.show_legend ? { top: 0, textStyle: { color: text } } : { show: false },
       tooltip: {
         trigger: "axis",
-        valueFormatter: fmt,
         formatter: (params) => {
           if (!params.length) return "";
           const idx = params[0].dataIndex;
           let head;
-          if (v === "day") head = dayLabels[idx];
+          if (v === "day") head = hourLabel(params[0].value[0]);
           else if (v === "month") head = `${pad(points[idx].x)} ${this._monthName(this._month)} ${this._year}`;
           else head = `${this._monthName(points[idx].x)} ${this._year}`;
           const rows = params
-            .map((p) => `${p.marker} ${p.seriesName}: <b>${fmt(Array.isArray(p.value) ? p.value[1] : p.value)}</b>`)
+            .map(
+              (p) =>
+                `${p.marker} ${p.seriesName}: <b>${seriesFmt[p.seriesIndex](Array.isArray(p.value) ? p.value[1] : p.value)}</b>`
+            )
             .join("<br>");
           return `${head}<br>${rows}`;
         },
@@ -374,7 +463,9 @@ class TemperatureGraphCard extends LitElement {
   render() {
     if (!this._config) return nothing;
     const c = this._config;
-    const empty = this._data && !this._data.points.some((p) => c.series.some((s) => p[s.key] != null));
+    const empty =
+      this._data &&
+      !c.series.some((s) => (this._data[this._sourceKey(s)]?.points ?? []).some((p) => p[s.key] != null));
     return html`
       <ha-card>
         ${c.title ? html`<div class="header">${c.title}</div>` : nothing}
@@ -422,7 +513,7 @@ if (!customElements.get("temperature-graph-card")) {
   window.customCards.push({
     type: "temperature-graph-card",
     name: "Temperature Graph Card",
-    description: "Gráfica de temperatura por día, mes o año desde MariaDB, con navegación.",
+    description: "Gráfica de temperatura y humedad por día, mes o año desde MariaDB, con navegación.",
     preview: false,
   });
   console.info(`%c TEMPERATURE-GRAPH-CARD %c v${CARD_VERSION} `, "background:#03a9f4;color:#fff", "");

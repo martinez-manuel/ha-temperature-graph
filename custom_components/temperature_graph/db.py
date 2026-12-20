@@ -18,6 +18,30 @@ class DatabaseError(Exception):
 
 
 @dataclass(frozen=True)
+class Metric:
+    """Tablas y columna de una magnitud."""
+
+    readings_table: str
+    aggregates_table: str
+    column: str
+
+
+# Las columnas de agregados son max_<column>, min_<column> y avg_<column>.
+METRICS: dict[str, Metric] = {
+    "temperature": Metric("temperature_readings", "daily_aggregates", "temperature"),
+    "humidity": Metric("humidity_readings", "daily_humidity_aggregates", "humidity"),
+}
+DEFAULT_METRIC = "temperature"
+
+
+def _metric(name: str) -> Metric:
+    try:
+        return METRICS[name]
+    except KeyError as err:
+        raise DatabaseError(f"Magnitud desconocida: {name}") from err
+
+
+@dataclass(frozen=True)
 class DbConfig:
     """Parámetros de conexión."""
 
@@ -37,7 +61,7 @@ def _num(value: Any) -> float | None:
 
 
 class TemperatureDb:
-    """Consultas sobre las tablas sensors, temperature_readings y daily_aggregates.
+    """Consultas sobre sensors y las tablas de lecturas y agregados de cada magnitud.
 
     Todas las funciones son bloqueantes: llamar desde el executor de HA.
     """
@@ -71,7 +95,10 @@ class TemperatureDb:
             conn.close()
 
     def test_connection(self) -> None:
-        """Comprueba la conexión y que existen las tablas esperadas."""
+        """Comprueba la conexión y que existen las tablas de temperatura.
+
+        Las de humedad son opcionales: si faltan, la card lo indica al pedirlas.
+        """
         with self._cursor() as cur:
             for table in ("sensors", "temperature_readings", "daily_aggregates"):
                 cur.execute(f"SELECT 1 FROM `{table}` LIMIT 1")
@@ -82,18 +109,19 @@ class TemperatureDb:
             cur.execute("SELECT id, name, location FROM sensors ORDER BY id")
             return [dict(row) for row in cur.fetchall()]
 
-    def years(self, sensor_id: int) -> list[int]:
+    def years(self, sensor_id: int, metric: str = DEFAULT_METRIC) -> list[int]:
         """Años con datos, en orden ascendente."""
+        mt = _metric(metric)
         with self._cursor() as cur:
             cur.execute(
                 "SELECT MIN(reading_time) AS first, MAX(reading_time) AS last "
-                "FROM temperature_readings WHERE sensor_id = %s",
+                f"FROM `{mt.readings_table}` WHERE sensor_id = %s",
                 (sensor_id,),
             )
             r = cur.fetchone() or {}
             cur.execute(
                 "SELECT MIN(`date`) AS first, MAX(`date`) AS last "
-                "FROM daily_aggregates WHERE sensor_id = %s",
+                f"FROM `{mt.aggregates_table}` WHERE sensor_id = %s",
                 (sensor_id,),
             )
             a = cur.fetchone() or {}
@@ -104,13 +132,17 @@ class TemperatureDb:
         last = max(max(v.year for v in bounds), date.today().year)
         return list(range(first, last + 1))
 
-    def day(self, sensor_id: int, day: date) -> dict[str, Any]:
-        """Lecturas de un día. x = hora decimal (0-24) en hora local de la BBDD."""
+    def day(self, sensor_id: int, day: date, metric: str = DEFAULT_METRIC) -> dict[str, Any]:
+        """Lecturas de un día. x = hora decimal (0-24) en hora local de la BBDD.
+
+        El valor va en la clave con el nombre de la magnitud (temperature, humidity).
+        """
+        mt = _metric(metric)
         start = datetime.combine(day, datetime.min.time())
         end = start + timedelta(days=1)
         with self._cursor() as cur:
             cur.execute(
-                "SELECT reading_time, temperature FROM temperature_readings "
+                f"SELECT reading_time, `{mt.column}` AS value FROM `{mt.readings_table}` "
                 "WHERE sensor_id = %s AND reading_time >= %s AND reading_time < %s "
                 "ORDER BY reading_time",
                 (sensor_id, start, end),
@@ -122,23 +154,27 @@ class TemperatureDb:
                 + row["reading_time"].minute / 60
                 + row["reading_time"].second / 3600,
                 "label": row["reading_time"].strftime("%H:%M"),
-                "temperature": _num(row["temperature"]),
+                metric: _num(row["value"]),
             }
             for row in rows
         ]
-        return {"view": "day", "date": day.isoformat(), "points": points}
+        return {"view": "day", "metric": metric, "date": day.isoformat(), "points": points}
 
-    def month(self, sensor_id: int, year: int, month: int) -> dict[str, Any]:
+    def month(
+        self, sensor_id: int, year: int, month: int, metric: str = DEFAULT_METRIC
+    ) -> dict[str, Any]:
         """Un punto por día del mes (null si no hay datos)."""
+        mt = _metric(metric)
+        c = mt.column
         days_in_month = calendar.monthrange(year, month)[1]
         start = date(year, month, 1)
         end = start + timedelta(days=days_in_month)
         with self._cursor() as cur:
             # GROUP BY protege frente a filas duplicadas en daily_aggregates
             cur.execute(
-                "SELECT `date` AS d, MAX(max_temperature) AS max_t, "
-                "MIN(min_temperature) AS min_t, AVG(avg_temperature) AS avg_t "
-                "FROM daily_aggregates WHERE sensor_id = %s AND `date` >= %s AND `date` < %s "
+                f"SELECT `date` AS d, MAX(`max_{c}`) AS max_t, "
+                f"MIN(`min_{c}`) AS min_t, AVG(`avg_{c}`) AS avg_t "
+                f"FROM `{mt.aggregates_table}` WHERE sensor_id = %s AND `date` >= %s AND `date` < %s "
                 "GROUP BY `date` ORDER BY `date`",
                 (sensor_id, start, end),
             )
@@ -155,17 +191,19 @@ class TemperatureDb:
                     "avg": _num(row.get("avg_t")),
                 }
             )
-        return {"view": "month", "year": year, "month": month, "points": points}
+        return {"view": "month", "metric": metric, "year": year, "month": month, "points": points}
 
-    def year(self, sensor_id: int, year: int) -> dict[str, Any]:
+    def year(self, sensor_id: int, year: int, metric: str = DEFAULT_METRIC) -> dict[str, Any]:
         """Un punto por mes: media de máximas, de mínimas y de medias diarias."""
+        mt = _metric(metric)
+        c = mt.column
         start = date(year, 1, 1)
         end = date(year + 1, 1, 1)
         with self._cursor() as cur:
             cur.execute(
-                "SELECT MONTH(`date`) AS m, AVG(max_temperature) AS max_t, "
-                "AVG(min_temperature) AS min_t, AVG(avg_temperature) AS avg_t "
-                "FROM daily_aggregates WHERE sensor_id = %s AND `date` >= %s AND `date` < %s "
+                f"SELECT MONTH(`date`) AS m, AVG(`max_{c}`) AS max_t, "
+                f"AVG(`min_{c}`) AS min_t, AVG(`avg_{c}`) AS avg_t "
+                f"FROM `{mt.aggregates_table}` WHERE sensor_id = %s AND `date` >= %s AND `date` < %s "
                 "GROUP BY MONTH(`date`) ORDER BY m",
                 (sensor_id, start, end),
             )
@@ -182,4 +220,4 @@ class TemperatureDb:
                     "avg": _num(row.get("avg_t")),
                 }
             )
-        return {"view": "year", "year": year, "points": points}
+        return {"view": "year", "metric": metric, "year": year, "points": points}
