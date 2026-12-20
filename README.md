@@ -1,6 +1,6 @@
 # Temperature Graph para Home Assistant
 
-Integración + tarjeta Lovelace que dibuja la temperatura guardada en una base de datos
+Integración + tarjeta Lovelace que dibuja la temperatura (y, opcionalmente, la humedad) guardada en una base de datos
 **MariaDB/MySQL externa** a Home Assistant, con tres vistas navegables:
 
 | Vista   | Datos                                                         | Navegación                         |
@@ -37,6 +37,27 @@ CREATE TABLE daily_aggregates (
 );
 ```
 
+Tablas opcionales para la **humedad** (mismo formato; solo hacen falta si usas `metric: humidity`):
+
+```sql
+CREATE TABLE humidity_readings (
+  id int NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  sensor_id int DEFAULT NULL,
+  reading_time datetime NOT NULL,      -- hora local
+  humidity decimal(5,2) NOT NULL,
+  KEY idx_sensor_time (sensor_id, reading_time)
+);
+CREATE TABLE daily_humidity_aggregates (
+  id int NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  sensor_id int DEFAULT NULL,
+  date date NOT NULL,
+  max_humidity decimal(5,2) DEFAULT NULL,
+  min_humidity decimal(5,2) DEFAULT NULL,
+  avg_humidity decimal(5,2) DEFAULT NULL,
+  UNIQUE KEY uq_sensor_date (sensor_id, date)
+);
+```
+
 Índices recomendados (aceleran las consultas por rango y evitan días duplicados):
 
 ```sql
@@ -64,7 +85,7 @@ ALTER TABLE daily_aggregates ADD UNIQUE KEY uq_sensor_date (sensor_id, date);
      ```yaml
      lovelace:
        resources:
-         - url: /temperature_graph/temperature-graph-card.js?v=0.1.2
+         - url: /temperature_graph/temperature-graph-card.js?v=0.2.0
            type: module
      ```
    - Si ves `Custom element doesn't exist: temperature-graph-card`, comprueba en
@@ -83,12 +104,14 @@ title: Temperaturas mensuales
 |--------------------|------------------------|-------------|
 | `view`             | —                      | `day`, `month` o `year` |
 | `sensor_id`        | `1`                    | Sensor de la tabla `sensors` |
+| `metric`           | `temperature`          | Magnitud principal: `temperature` o `humidity` |
 | `title`            | según la vista         | Título; `""` para ocultarlo |
 | `series`           | ver abajo              | Series a pintar, nombre y color |
-| `unit`             | `°C`                   | Unidad en eje y tooltip |
-| `decimals`         | `2`                    | Decimales del tooltip |
+| `unit`             | `°C` / `%`             | Unidad en eje y tooltip (de la magnitud principal) |
+| `decimals`         | `2` / `1`              | Decimales del tooltip (de la magnitud principal) |
 | `height`           | `300`                  | Alto de la gráfica en px |
-| `y_axis`           | auto                   | `{ min: 15, max: 35 }` |
+| `y_axis`           | auto                   | `{ min: 15, max: 35 }` (magnitud principal) |
+| `y_axes`           | —                      | Ejes por magnitud: `{ humidity: { min: 0, max: 100, unit: "%", decimals: 0, name: "Humedad" } }` |
 | `x_axis_name`      | —                      | Rótulo del eje X |
 | `y_axis_name`      | —                      | Rótulo del eje Y |
 | `smooth`           | `false`                | Línea suavizada |
@@ -118,6 +141,9 @@ series:
     color: green
 ```
 
+Cada serie admite además `metric` y `sensor_id` (por defecto, los de la card),
+`dashed: true` (línea discontinua), `width` y `symbol_size`.
+
 Por ejemplo, solo la media en la vista anual:
 
 ```yaml
@@ -128,6 +154,45 @@ series:
     name: Media mensual
     color: green
 ```
+
+### Humedad
+
+Con `metric: humidity` la card lee `humidity_readings` / `daily_humidity_aggregates`
+y usa `%`, títulos y colores propios:
+
+```yaml
+type: custom:temperature-graph-card
+view: month
+metric: humidity
+sensor_id: 2
+```
+
+### Temperatura y humedad en la misma gráfica
+
+Si las series mezclan magnitudes, la card dibuja dos ejes Y: la magnitud principal
+a la izquierda y la otra a la derecha. Las series de la otra magnitud necesitan su `sensor_id`.
+Para que se lea bien, mejor dos series (una por magnitud) que seis:
+
+```yaml
+type: custom:temperature-graph-card
+view: day
+title: Temperatura y humedad
+sensor_id: 1
+series:
+  - key: temperature
+    name: Temperatura
+    color: "#ff7043"
+  - key: humidity
+    metric: humidity
+    sensor_id: 2
+    name: Humedad
+    color: "#26a69a"
+    dashed: true
+y_axes:
+  humidity: { min: 0, max: 100 }
+```
+
+En las vistas `month` y `year` las claves son `max`, `min` y `avg` para ambas magnitudes.
 
 ## Desarrollo
 
@@ -143,7 +208,9 @@ El JS compilado se incluye en el repositorio para que HACS lo instale sin pasos 
 | `type`                     | Parámetros                     |
 |----------------------------|--------------------------------|
 | `temperature_graph/sensors`| —                              |
-| `temperature_graph/years`  | `sensor_id`                    |
-| `temperature_graph/day`    | `sensor_id`, `date` (YYYY-MM-DD) |
-| `temperature_graph/month`  | `sensor_id`, `year`, `month`   |
-| `temperature_graph/year`   | `sensor_id`, `year`            |
+| `temperature_graph/years`  | `sensor_id`, `metric`?         |
+| `temperature_graph/day`    | `sensor_id`, `date` (YYYY-MM-DD), `metric`? |
+| `temperature_graph/month`  | `sensor_id`, `year`, `month`, `metric`? |
+| `temperature_graph/year`   | `sensor_id`, `year`, `metric`? |
+
+`metric` es `temperature` (por defecto) o `humidity`.
